@@ -1,0 +1,28 @@
+# Learning project setup (kept local so the portfolio repo stays clean)
+AGENTS.md
+.work/
+.agents/
+
+# Node & package managers
+node_modules/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# Cloudflare Workers / Wrangler
+.wrangler/
+.dev.vars
+.dev.vars.*
+worker-configuration.d.ts
+
+# Build & test outputs
+dist/
+coverage/
+*.tsbuildinfo
+
+# OS & editor files
+.DS_Store
+.vscode/
+.idea/
+*.swp
