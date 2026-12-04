@@ -12,6 +12,7 @@
  */
 
 import { DurableObject } from 'cloudflare:workers';
+import { create_valid_request_type } from './types';
 
 export class RateLimiter extends DurableObject<Env> {}
 
@@ -36,6 +37,41 @@ export default {
 			return Response.json({ error: 'Unauthorized' }, { status: 401 });
 		}
 
-		return new Response('Hello World!');
+		let raw_body: unknown;
+
+		try {
+			raw_body = await request.json();
+		} catch {
+			return Response.json({ error: 'Invalid Json' }, { status: 400 });
+		}
+
+		// send to create a typed request object
+		let validated_req_object = create_valid_request_type(raw_body);
+
+		if (!validated_req_object.ok) {
+			return Response.json({ error: validated_req_object.value }, { status: 400 });
+		}
+
+		// validated object we pass to the Env.AI
+		let aiResponse: unknown;
+		try {
+			aiResponse = await env.AI.run(
+				validated_req_object.value.model,
+				{
+					messages: validated_req_object.value.messages,
+					temperature: validated_req_object.value.temperature,
+					max_tokens: validated_req_object.value.max_tokens,
+					stream: validated_req_object.value.stream,
+				},
+				{
+					gateway: {
+						id: env.AI_GATEWAY_ID,
+					},
+				},
+			);
+		} catch {
+			return Response.json({ error: 'Upstream Error' }, { status: 502 });
+		}
+		return Response.json(aiResponse);
 	},
 } satisfies ExportedHandler<Env>;
