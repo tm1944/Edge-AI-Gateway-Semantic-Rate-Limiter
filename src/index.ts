@@ -69,7 +69,8 @@ export default {
 					},
 				},
 			);
-		} catch {
+		} catch (err) {
+			console.log(err);
 			return Response.json({ error: 'Upstream Error' }, { status: 502 });
 		}
 		return Response.json(aiResponse);

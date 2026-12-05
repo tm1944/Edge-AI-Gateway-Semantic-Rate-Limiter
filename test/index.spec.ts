@@ -1,29 +1,68 @@
-import {
-	env,
-	createExecutionContext,
-	waitOnExecutionContext,
-	SELF,
-} from "cloudflare:test";
-import { describe, it, expect } from "vitest";
-import worker from "../src/index";
+import { describe, it, expect } from 'vitest';
+import { SELF } from 'cloudflare:test';
 
-// For now, you'll need to do something like this to get a correctly-typed
-// `Request` to pass to `worker.fetch()`.
-const IncomingRequest = Request<unknown, IncomingRequestCfProperties>;
+const URL = 'https://example.com/v1/chat/completions';
 
-describe("Hello World worker", () => {
-	it("responds with Hello World! (unit style)", async () => {
-		const request = new IncomingRequest("http://example.com");
-		// Create an empty context to pass to `worker.fetch()`.
-		const ctx = createExecutionContext();
-		const response = await worker.fetch(request, env, ctx);
-		// Wait for all `Promise`s passed to `ctx.waitUntil()` to settle before running test assertions
-		await waitOnExecutionContext(ctx);
-		expect(await response.text()).toMatchInlineSnapshot(`"Hello World!"`);
+describe('Chat Completions API', () => {
+	it.each(['GET', 'POST'])('returns 404 for unknown path using %s', async (method) => {
+		const res = await SELF.fetch('https://example.com/unknown', { method });
+
+		expect(res.status).toBe(404);
 	});
 
-	it("responds with Hello World! (integration style)", async () => {
-		const response = await SELF.fetch("https://example.com");
-		expect(await response.text()).toMatchInlineSnapshot(`"Hello World!"`);
+	it('returns 405 for wrong HTTP method', async () => {
+		const res = await SELF.fetch(URL, {
+			method: 'GET',
+		});
+
+		expect(res.status).toBe(405);
+	});
+
+	it('returns 401 for missing authorization', async () => {
+		const res = await SELF.fetch(URL, {
+			method: 'POST',
+		});
+
+		expect(res.status).toBe(401);
+	});
+
+	it('returns 401 for empty bearer token', async () => {
+		const res = await SELF.fetch(URL, {
+			method: 'POST',
+			headers: {
+				Authorization: 'Bearer   ',
+			},
+		});
+
+		expect(res.status).toBe(401);
+	});
+
+	it('returns 400 for malformed JSON', async () => {
+		const res = await SELF.fetch(URL, {
+			method: 'POST',
+			headers: {
+				Authorization: 'Bearer test-tenant',
+				'Content-Type': 'application/json',
+			},
+			body: '{broken',
+		});
+
+		expect(res.status).toBe(400);
+	});
+
+	it('returns 400 for invalid fields', async () => {
+		const res = await SELF.fetch(URL, {
+			method: 'POST',
+			headers: {
+				Authorization: 'Bearer test-tenant',
+				'Content-Type': 'application/json',
+			},
+			body: JSON.stringify({
+				model: '',
+				messages: [],
+			}),
+		});
+
+		expect(res.status).toBe(400);
 	});
 });
