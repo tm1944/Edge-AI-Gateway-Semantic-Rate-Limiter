@@ -11,13 +11,13 @@
  * Learn more at https://developers.cloudflare.com/workers/
  */
 
-import { DurableObject } from 'cloudflare:workers';
 import { create_valid_request_type } from './types';
-
-export class RateLimiter extends DurableObject<Env> {}
+import { RateLimiter } from './rate-limiter';
+export { RateLimiter };
 
 export default {
 	async fetch(request, env, ctx): Promise<Response> {
+		//basic auth checks
 		if (new URL(request.url).pathname !== '/v1/chat/completions') {
 			return Response.json({ error: 'Path Not Found!' }, { status: 404 });
 		}
@@ -34,7 +34,7 @@ export default {
 		const tenantID = auth_token.slice(7).trim();
 
 		if (!tenantID) {
-			return Response.json({ error: 'Unauthorized' }, { status: 401 });
+			return Response.json({ error: 'No Bearer Token' }, { status: 401 });
 		}
 
 		let raw_body: unknown;
