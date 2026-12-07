@@ -28,10 +28,10 @@ export class RateLimiter extends DurableObject<Env> {
 			`
 				INSERT OR IGNORE INTO DO_state
 				VALUES (1,?,?,?,?)`,
-			500,
+			4000,
 			Date.now(),
-			500,
-			10,
+			4000,
+			100,
 		);
 	}
 
@@ -67,5 +67,30 @@ export class RateLimiter extends DurableObject<Env> {
 			const retryAfter = Math.max(1, Math.ceil(deficit));
 			return { allowed: false, remaining: state.tokens_remaining, retryAfter: retryAfter };
 		}
+	}
+
+	reconcile(reserved_tokens: number, actual_cost: number): number {
+		const state = this.sql.exec<DO_STATE>(`SELECT * FROM DO_state WHERE id = 1`).one();
+		const now = Date.now();
+		const elasped_seconds = Math.max(0, (now - state.last_refill_ms) / 1000); // get seconds since last refill
+		//update tokens since last request / lazy refill
+		// max is capacity
+		state.tokens_remaining = Math.min(state.capacity, elasped_seconds * state.refill_rate + state.tokens_remaining);
+		state.last_refill_ms = now;
+
+		//compute delta
+		const delta = reserved_tokens - actual_cost;
+		state.tokens_remaining = Math.min(state.capacity, Math.max(0, state.tokens_remaining + delta));
+		this.sql.exec(
+			`
+				UPDATE DO_state
+				SET tokens_remaining = ?,
+					last_refill_ms = ?
+				WHERE ID = 1
+				`,
+			state.tokens_remaining,
+			now,
+		);
+		return state.tokens_remaining;
 	}
 }
