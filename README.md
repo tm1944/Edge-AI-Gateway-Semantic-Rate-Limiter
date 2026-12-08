@@ -1,32 +1,49 @@
 # Edge AI gateway and semantic rate limiter
 
-An OpenAI-compatible `/v1/chat/completions` proxy built in TypeScript on Cloudflare Workers. The Worker enforces per-tenant token rate limits with SQLite-backed Durable Objects, caches semantically similar prompts with Workers AI embeddings, Vectorize, and KV, streams Server-Sent Events, and fails over to a fallback model when an upstream provider degrades.
+This project is an OpenAI-compatible `/v1/chat/completions` proxy built in TypeScript on Cloudflare Workers. It runs in front of language models to cap per-tenant token spend, reuse answers for questions that mean the same thing, and route around failing models.
 
-## Architecture
+The Worker uses SQLite-backed Durable Objects, Workers AI, Cloudflare AI Gateway, Vectorize, and KV. Vitest runs the test suite inside the `workerd` runtime.
 
-Each `POST /v1/chat/completions` request passes through four stages:
+## Request flow
 
-1. The Worker entrypoint in `src/index.ts` validates the route, HTTP method, `Authorization: Bearer` tenant key, and JSON body.
-2. A per-tenant `RateLimiter` Durable Object tracks a lazy-refill token bucket in embedded SQLite, reserves estimated tokens before inference, and reconciles actual token usage after inference.
-3. The semantic cache embeds the prompt with `@cf/baai/bge-base-en-v1.5`, queries Vectorize for cosine similarity above 0.95, and reads the cached JSON completion from KV on a hit.
-4. On a cache miss, a three-state circuit breaker routes the call through Cloudflare AI Gateway to the primary model or a fallback model, while `ctx.waitUntil()` writes cache entries and reconciles tokens after the response finishes.
+Each request goes through validation, per-tenant token rate limiting, and semantic caching before calling an upstream language model. Validation and rate limiting are complete. Semantic caching is next.
 
-## Done so far
+```mermaid
+flowchart TD
+    A["Client sends POST /v1/chat/completions"] --> B["Worker validates auth and JSON body"]
+    B --> C["Durable Object reserves estimated tokens"]
+    C -- "Not enough tokens" --> Z["Return 429 with Retry-After"]
+    C -- "Allowed" --> D{"Cacheable request?"}
+    D -- "No" --> H["Call upstream model via AI Gateway"]
+    D -- "Yes" --> E["Workers AI embeds prompt with bge-base-en-v1.5"]
+    E --> F["Vectorize searches for closest cosine match"]
+    F -- "Score above 0.95" --> G["KV fetches cached completion"]
+    G -- "Found" --> HIT["Reconcile tokens and return 200 cache hit"]
+    G -- "Expired" --> H
+    F -- "No match" --> H
+    H --> I["Save completion in KV and upsert embedding in Vectorize"]
+    I --> MISS["Reconcile actual usage and return 200"]
+```
 
-- Created the TypeScript Cloudflare Worker project with Vitest and `@cloudflare/vitest-plugin`.
-- Configured all platform bindings in `wrangler.jsonc`: `AI`, `AI_GATEWAY_ID` (`llm-gateway`), `RATE_LIMITER` (`RateLimiter` with a `new_sqlite_classes` migration), `RESPONSE_CACHE` (KV), and `SEMANTIC_INDEX` (Vectorize, 768 dimensions, cosine metric).
-- Generated typed `Env` definitions in `worker-configuration.d.ts` with `npm run cf-typegen`.
-- Exported the `RateLimiter` Durable Object class from `src/index.ts`.
-- Implemented `/v1/chat/completions` route checks (`404`), `POST` method checks (`405`), `Authorization: Bearer` tenant extraction (`401`), and JSON syntax checks (`400`) in `src/index.ts`.
-- Verified remote `env.AI.run()` execution locally with `npx wrangler dev`.
+## How the completed parts work
 
-## Remaining work
+1. **Request validation.** The Worker in `src/index.ts` and validator in `src/types.ts` check the route, HTTP method, `Authorization` bearer token, and JSON body with strict TypeScript types and no `any` casts. Bad requests return `400`, `401`, `404`, or `405` before calling storage or model bindings.
+2. **Per-tenant token budgets.** Counting raw HTTP requests fails for language models because a five-word question and a long document consume different amounts of compute. Each bearer token identifies one tenant and maps through `env.RATE_LIMITER.idFromName(tenantID)` to its own SQLite-backed Durable Object in `src/rate-limiter.ts`.
+3. **Synchronous atomic state updates.** Inside the Durable Object, `reserve` and `reconcile` execute synchronous `ctx.storage.sql` queries with zero `await` calls between reading and writing the balance. Each call computes earned tokens from the milliseconds elapsed since `last_refill_ms` at 100 tokens per second, then clamps the balance at the 4,000-token capacity.
+4. **Two-phase token accounting.** You do not know the exact token cost of a language model reply until the model finishes. The Worker reserves an estimated prompt and completion cost before calling `env.AI.run` through Cloudflare AI Gateway, so concurrent requests cannot overspend while one reply is still running. After the model responds, the Worker reconciles the estimate against `usage.total_tokens`. If the upstream call fails, the Worker refunds the full reservation before returning `502`.
 
-- **Phase 0 completion.** Finish strict request body validation without `any`, forward validated requests to `env.AI.run()` through `AI_GATEWAY_ID`, normalize responses into the OpenAI completion shape, and add Vitest tests for `400`, `401`, `404`, and `405` responses.
-- **Phase 1: Token-bucket rate limiter.** Store `tokens_remaining`, `last_refill_ms`, `capacity`, and `refill_rate` in each tenant's Durable Object SQLite database. Return `429` with `Retry-After` and `X-RateLimit-Remaining` headers, and test concurrent bursts in Vitest.
-- **Phase 2: Semantic cache.** Generate 768-float embeddings with `@cf/baai/bge-base-en-v1.5`, search Vectorize with a 0.95 cosine threshold, store completion JSON in KV with a TTL, return `X-Cache-Status` and `X-Cache-Similarity` headers, and fall back to a miss when a KV entry expires.
-- **Phase 3: Streaming and circuit breaker.** Support `stream: true` via a `TransformStream` without buffering full responses, run post-stream token reconciliation and cache writes in `ctx.waitUntil()`, and track upstream `429` and `5xx` errors in a `CLOSED`, `OPEN`, and `HALF_OPEN` circuit breaker with failover to `@cf/meta/llama-3.1-8b-instruct-fast`.
-- **Phase 4: Load testing, dashboard, and post-mortem.** Run a k6 load test with a 30 percent semantically repeated prompt distribution, serve a live one-page dashboard for cache hit rate, p99 hit and miss latency, and estimated dollars saved, deploy to `workers.dev`, and document one measured tradeoff in a 500-word post-mortem.
+## Built and verified
+
+- **Platform bindings.** `wrangler.jsonc` configures `AI`, `AI_GATEWAY_ID`, `RATE_LIMITER` with a `new_sqlite_classes` migration, `RESPONSE_CACHE`, and `SEMANTIC_INDEX`. `npm run cf-typegen` generates the matching `Env` types in `worker-configuration.d.ts`.
+- **OpenAI-compatible endpoint.** `src/index.ts` handles `POST /v1/chat/completions` and forwards validated prompts to `@cf/meta/llama-3.1-8b-instruct-fast` through Cloudflare AI Gateway.
+- **Token-bucket rate limiter.** `src/rate-limiter.ts` persists `tokens_remaining`, `last_refill_ms`, `capacity`, and `refill_rate` in Durable Object SQLite. Rejected requests return `429` with `Retry-After` and `X-RateLimit-Remaining` headers. Allowed responses include `X-RateLimit-Remaining`.
+- **Automated tests.** `npx tsc --noEmit` exits with zero errors and `npx vitest run` passes 14 tests across `test/index.spec.ts` and `test/rate-limiter.test.ts`. A concurrent burst test sends 10 simultaneous 800-token reservations against a 4,000-token bucket and verifies that 5 succeed and 5 fail with `retryAfter` of at least 1 second. Separate tests verify time-based refill, capacity clamping, partial and full refunds, overage clamping to zero, and isolation between tenants.
+
+## Planned work
+
+- **Phase 2.** Generate 768-float embeddings with `@cf/baai/bge-base-en-v1.5` and query Vectorize for a cosine similarity score above 0.95 scoped by model. Store completion payloads in KV with `expirationTtl`, return `X-Cache-Status` and `X-Cache-Similarity` headers, and treat expired KV entries as cache misses.
+- **Phase 3.** Stream `stream: true` replies as Server-Sent Events through a `TransformStream` without buffering full responses. Run post-stream token reconciliation and cache writes inside `ctx.waitUntil()`. Track upstream `429` and `5xx` errors in a three-state Durable Object circuit breaker that fails over to `@cf/meta/llama-3.1-8b-instruct-fast`.
+- **Phase 4.** Run a k6 load test with a 30 percent semantically repeated prompt distribution. Serve a live one-page dashboard for cache hit rate, p99 hit and miss latency, and estimated cost savings on `workers.dev`, and add a measured engineering post-mortem.
 
 ## Local commands
 
