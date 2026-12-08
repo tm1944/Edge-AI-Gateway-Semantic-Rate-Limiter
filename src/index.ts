@@ -52,6 +52,32 @@ export default {
 			return Response.json({ error: validated_req_object.value }, { status: 400 });
 		}
 
+		//estimate cost of input tokens
+		let total_messages_len: number = 0;
+		for (const msg of validated_req_object.value.messages) {
+			total_messages_len = total_messages_len + msg.content.length;
+		}
+		let estimated_prompt_tokens: number = Math.ceil(total_messages_len / 4) + (validated_req_object.value.max_tokens ?? 256);
+
+		//get DO instant
+		let id = env.RATE_LIMITER.idFromName(tenantID);
+		let stub = env.RATE_LIMITER.get(id);
+
+		let allowed_request_object = await stub.reserve(estimated_prompt_tokens);
+		// if not allowed send back response with retry and remaining headers
+		if (!allowed_request_object.allowed) {
+			return Response.json(
+				{ error: 'Too Many Requests' },
+				{
+					status: 429,
+					headers: {
+						'Retry-After': String(allowed_request_object.retryAfter),
+						'X-RateLimit-Remaining': String(Math.floor(allowed_request_object.remaining)),
+					},
+				},
+			);
+		}
+
 		// validated object we pass to the Env.AI
 		let aiResponse: unknown;
 		try {
@@ -71,8 +97,26 @@ export default {
 			);
 		} catch (err) {
 			console.log(err);
+			let remaining = await stub.reconcile(estimated_prompt_tokens, 0); // return the estimated tokens
 			return Response.json({ error: 'Upstream Error' }, { status: 502 });
 		}
-		return Response.json(aiResponse);
+
+		let remaining = allowed_request_object.remaining;
+		// reconciling overestimated tokens
+		if (aiResponse !== null && typeof aiResponse === 'object') {
+			if (
+				'usage' in aiResponse &&
+				typeof aiResponse.usage === 'object' &&
+				aiResponse.usage !== null &&
+				'total_tokens' in aiResponse.usage &&
+				typeof aiResponse.usage.total_tokens === 'number'
+			) {
+				remaining = await stub.reconcile(estimated_prompt_tokens, aiResponse.usage.total_tokens);
+			}
+		}
+		return Response.json(aiResponse, {
+			status: 200,
+			headers: { 'X-RateLimit-Remaining': String(Math.floor(remaining)) },
+		});
 	},
 } satisfies ExportedHandler<Env>;
