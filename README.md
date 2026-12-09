@@ -9,20 +9,55 @@ The Worker uses SQLite-backed Durable Objects, Workers AI, Cloudflare AI Gateway
 Each request goes through validation, per-tenant token rate limiting, and semantic caching before calling an upstream language model. Validation and rate limiting are complete. Semantic caching is next.
 
 ```mermaid
-flowchart TD
-    A["Client sends POST /v1/chat/completions"] --> B["Worker validates auth and JSON body"]
-    B --> C["Durable Object reserves estimated tokens"]
-    C -- "Not enough tokens" --> Z["Return 429 with Retry-After"]
-    C -- "Allowed" --> D{"Cacheable request?"}
-    D -- "No" --> H["Call upstream model via AI Gateway"]
-    D -- "Yes" --> E["Workers AI embeds prompt with bge-base-en-v1.5"]
-    E --> F["Vectorize searches for closest cosine match"]
-    F -- "Score above 0.95" --> G["KV fetches cached completion"]
-    G -- "Found" --> HIT["Reconcile tokens and return 200 cache hit"]
-    G -- "Expired" --> H
-    F -- "No match" --> H
-    H --> I["Save completion in KV and upsert embedding in Vectorize"]
-    I --> MISS["Reconcile actual usage and return 200"]
+flowchart LR
+    Client["Client POST /v1/chat/completions"] --> Validate["1. Worker Validates Auth and JSON"]
+
+    subgraph RL["2. Rate Limiter (SQLite Durable Object)"]
+        direction TB
+        Reserve["Lazy Refill and Reserve Estimated Tokens"]
+    end
+
+    Validate --> Reserve
+    Reserve -- "Over Budget" --> Reject["429 Too Many Requests + Retry-After"]
+
+    subgraph SC["3. Semantic Cache (Phase 2 Planned)"]
+        direction TB
+        Embed["Workers AI Embeds Prompt (768 dims)"] --> Vec["Vectorize Cosine Match > 0.95"]
+        Vec -- "Match" --> KV["KV Fetches Cached Reply"]
+    end
+
+    Reserve -- "Allowed" --> Embed
+    KV -- "Found" --> Hit["200 Cache Hit + Reconcile Tokens"]
+
+    subgraph LLM["4. Upstream AI Gateway"]
+        direction TB
+        Run["Call Model via AI Gateway"] --> Save["Save Reply to KV and Vectorize"]
+        Save --> Reconcile["Reconcile Actual Tokens in SQLite"]
+    end
+
+    Vec -- "Miss" --> Run
+    KV -- "Expired" --> Run
+    Reconcile --> Done["200 OK + X-RateLimit-Remaining"]
+
+    classDef client fill:#F3F4F6,stroke:#4B5563,stroke-width:2px,color:#111827
+    classDef entry fill:#FFF3E6,stroke:#F6821F,stroke-width:2px,color:#7C2D12
+    classDef rate fill:#EFF6FF,stroke:#2563EB,stroke-width:2px,color:#1E3A8A
+    classDef reject fill:#FEF2F2,stroke:#DC2626,stroke-width:2px,color:#991B1B
+    classDef cache fill:#F5F3FF,stroke:#7C3AED,stroke-width:2px,color:#4C1D95
+    classDef hit fill:#ECFDF5,stroke:#059669,stroke-width:2px,color:#065F46
+    classDef ai fill:#FFFBEB,stroke:#D97706,stroke-width:2px,color:#92400E
+
+    class Client client
+    class Validate entry
+    class Reserve,Reconcile rate
+    class Reject reject
+    class Embed,Vec,KV cache
+    class Hit,Done hit
+    class Run,Save ai
+
+    style RL fill:#EFF6FF,stroke:#93C5FD,stroke-width:2px,color:#1E3A8A
+    style SC fill:#F5F3FF,stroke:#C4B5FD,stroke-width:2px,color:#4C1D95
+    style LLM fill:#FFFBEB,stroke:#FCD34D,stroke-width:2px,color:#92400E
 ```
 
 ## How the completed parts work
