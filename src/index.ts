@@ -13,8 +13,9 @@
 
 import { create_valid_request_type } from './types';
 import { RateLimiter } from './rate-limiter';
+import { cache_lookup, cache_write } from './semantic-cache';
 export { RateLimiter };
-
+const CACHE_HIT_COST = 10;
 export default {
 	async fetch(request, env, ctx): Promise<Response> {
 		//basic auth checks
@@ -77,7 +78,25 @@ export default {
 				},
 			);
 		}
-
+		let cache_lookup_object;
+		try {
+			cache_lookup_object = await cache_lookup(validated_req_object.value, env);
+			if (cache_lookup_object.hit === true) {
+				//if repsonse stored in cache
+				let remaining = await stub.reconcile(estimated_prompt_tokens, CACHE_HIT_COST);
+				return new Response(cache_lookup_object.cached_payload, {
+					status: 200,
+					headers: {
+						'Content-Type': 'application/json',
+						'X-Cache-Status': String(cache_lookup_object.status),
+						'X-Cache-Similarity': String(cache_lookup_object.similarity_score),
+						'X-RateLimit-Remaining': String(Math.floor(remaining)),
+					},
+				});
+			}
+		} catch (err) {
+			console.log(err);
+		}
 		// validated object we pass to the Env.AI
 		let aiResponse: unknown;
 		try {
@@ -113,10 +132,21 @@ export default {
 			) {
 				remaining = await stub.reconcile(estimated_prompt_tokens, aiResponse.usage.total_tokens);
 			}
+			try {
+				if (typeof cache_lookup_object === 'object' && cache_lookup_object.hit === false && cache_lookup_object.vector !== null) {
+					await cache_write(aiResponse, env, cache_lookup_object.vector, validated_req_object.value.model, 3600);
+				}
+			} catch (err) {
+				console.log(err);
+			}
 		}
 		return Response.json(aiResponse, {
 			status: 200,
-			headers: { 'X-RateLimit-Remaining': String(Math.floor(remaining)) },
+			headers: {
+				'X-RateLimit-Remaining': String(Math.floor(remaining)),
+				'X-Cache-Status': String(cache_lookup_object?.status ?? 'MISS'),
+				'X-Cache-Similarity': String(cache_lookup_object?.similarity_score ?? 0),
+			},
 		});
 	},
 } satisfies ExportedHandler<Env>;
