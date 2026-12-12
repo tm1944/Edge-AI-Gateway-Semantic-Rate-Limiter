@@ -37,5 +37,22 @@ export async function cache_lookup(
 		}
 		return { hit: true, status: 'HIT', cached_payload: cached_answer, similarity_score: results.matches[0].score };
 	}
-	return { hit: false, status: 'MISS', vector: vector, similarity_score: results.matches[0].score };
+	return { hit: false, status: 'MISS', vector: vector, similarity_score: results.matches[0]?.score ?? 0 };
+}
+
+export async function cache_write(aiResponse: unknown, env: Env, vector: number[], model: string, ttlSeconds: number) {
+	let cache_id = crypto.randomUUID();
+	if (typeof aiResponse === 'object' && aiResponse !== null) {
+		let aiResponse_string = JSON.stringify(aiResponse);
+		if (typeof aiResponse_string === 'string') {
+			await env.RESPONSE_CACHE.put(cache_id, aiResponse_string, { expirationTtl: ttlSeconds });
+			await env.SEMANTIC_INDEX.upsert([
+				{
+					id: cache_id,
+					values: vector,
+					namespace: model,
+				},
+			]);
+		}
+	}
 }
