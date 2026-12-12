@@ -16,7 +16,7 @@
 		"binding": "AI",
 	},
 	"vars": {
-		"AI_GATEWAY_ID": "llm-gateway"
+		"AI_GATEWAY_ID": "llm-gateway",
 	},
 	"durable_objects": {
 		"bindings": [
@@ -31,9 +31,7 @@
 		{
 			//each instance of DO will get its own backend
 			"tag": "v1",
-			"new_sqlite_classes": [
-				"RateLimiter"
-			],
+			"new_sqlite_classes": ["RateLimiter"],
 		},
 	],
 	"kv_namespaces": [
@@ -45,8 +43,9 @@
 	"vectorize": [
 		{
 			"binding": "SEMANTIC_INDEX",
-			"index_name": "semantic-index"
-		}
+			"index_name": "semantic-index",
+			"remote": true,
+		},
 	],
 	/**
 	 * Smart Placement
