@@ -15,11 +15,24 @@ describe('RateLimiter', () => {
 		const results = await Promise.all(Array.from({ length: 10 }, () => stub.reserve(800)));
 
 		expect(results.filter((result) => result.allowed === true)).toHaveLength(5);
-		const rejected = results.filter((result) => result.allowed === false);
+		const rejected = results.filter((result) => !result.allowed && result.reason === 'rate_limited');
 		expect(rejected).toHaveLength(5);
 		for (const result of rejected) {
 			expect(result.retryAfter).toBeGreaterThanOrEqual(1);
 		}
+	});
+
+	it('rejects reservations larger than bucket capacity without draining tokens', async () => {
+		const stub = tenant('tenant-oversized');
+		const oversized = await stub.reserve(4001);
+
+		expect(oversized).toEqual({
+			allowed: false,
+			reason: 'exceeds_capacity',
+			capacity: 4000,
+			remaining: 4000,
+		});
+		expect(await stub.reserve(4000)).toMatchObject({ allowed: true, remaining: 0 });
 	});
 
 	it('refills an empty bucket after 1.1 seconds', async () => {

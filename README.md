@@ -1,5 +1,7 @@
 # Edge AI gateway and semantic rate limiter
 
+[![CI](https://github.com/tm1944/Edge-AI-Gateway-Semantic-Rate-Limiter/actions/workflows/ci.yml/badge.svg)](https://github.com/tm1944/Edge-AI-Gateway-Semantic-Rate-Limiter/actions/workflows/ci.yml)
+
 This prototype exposes an OpenAI-shaped `/v1/chat/completions` proxy built in TypeScript on Cloudflare Workers. It reserves an estimated token budget before inference and can reuse a previous answer for a semantically similar prompt. The current endpoint is for non-streaming completions.
 
 The Worker uses SQLite-backed Durable Objects, Workers AI, Cloudflare AI Gateway, Vectorize, and KV. Vitest runs the test suite inside the `workerd` runtime.
@@ -75,9 +77,9 @@ flowchart LR
 
 - **Platform bindings.** `wrangler.jsonc` configures `AI`, `AI_GATEWAY_ID`, `RATE_LIMITER` with a `new_sqlite_classes` migration, `RESPONSE_CACHE`, and `SEMANTIC_INDEX`. `npm run cf-typegen` generates the matching `Env` types in `worker-configuration.d.ts`.
 - **OpenAI-compatible endpoint.** `src/index.ts` handles `POST /v1/chat/completions` and forwards validated prompts to Workers AI through Cloudflare AI Gateway.
-- **Token-bucket rate limiter.** `src/rate-limiter.ts` persists `tokens_remaining`, `last_refill_ms`, `capacity`, and `refill_rate` in Durable Object SQLite. Rejected requests return `429` with `Retry-After` and `X-RateLimit-Remaining` headers. Allowed responses include `X-RateLimit-Remaining`.
+- **Token-bucket rate limiter.** `src/rate-limiter.ts` persists `tokens_remaining`, `last_refill_ms`, `capacity`, and `refill_rate` in Durable Object SQLite. Requests whose estimated cost exceeds bucket capacity return `413` without draining tokens; over-budget bursts return `429` with `Retry-After` and `X-RateLimit-Remaining` headers. Allowed responses include `X-RateLimit-Remaining`.
 - **Semantic cache.** `src/semantic-cache.ts` implements `get_embeddings`, `cache_lookup`, and `cache_write`, wired into `src/index.ts` behind `try/catch` guards so cache errors fall back cleanly to the upstream model. Responses include `X-Cache-Status`, `X-Cache-Similarity`, and `X-RateLimit-Remaining`.
-- **Automated tests.** `npx tsc --noEmit` exits with zero errors and `npx vitest run` passes 22 tests across `test/index.spec.ts` (7), `test/rate-limiter.test.ts` (7), and `test/semantic-cache.test.ts` (8). Rate-limiter tests verify concurrent bursts (10 simultaneous 800-token reservations against a 4,000-token bucket where 5 succeed and 5 fail with `retryAfter` of at least 1 second), time-based refill, capacity clamping, partial and full refunds, overage clamping to zero, and tenant isolation. Semantic-cache tests verify `score > 0.95` hits, `0.94` and `0.95` boundary misses, per-model namespace isolation, expired KV fallback to miss, high-temperature bypass, KV and Vectorize writes with matching ID and TTL, and end-to-end hit headers with 10-token reconciliation.
+- **Automated tests.** `npx tsc --noEmit` exits with zero errors and `npx vitest run` passes 24 tests across `test/index.spec.ts` (8), `test/rate-limiter.test.ts` (8), and `test/semantic-cache.test.ts` (8). Rate-limiter tests verify concurrent bursts (10 simultaneous 800-token reservations against a 4,000-token bucket where 5 succeed and 5 fail with `retryAfter` of at least 1 second), oversized request rejection (`413`), time-based refill, capacity clamping, partial and full refunds, overage clamping to zero, and tenant isolation. Semantic-cache tests verify `score > 0.95` hits, `0.94` and `0.95` boundary misses, per-model namespace isolation, expired KV fallback to miss, high-temperature bypass, KV and Vectorize writes with matching ID and TTL, and end-to-end hit headers with 10-token reconciliation.
 
 ## Prototype limits
 

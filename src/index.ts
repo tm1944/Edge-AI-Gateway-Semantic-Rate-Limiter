@@ -1,16 +1,3 @@
-/**
- * Welcome to Cloudflare Workers! This is your first worker.
- *
- * - Run `npm run dev` in your terminal to start a development server
- * - Open a browser tab at http://localhost:8787/ to see your worker in action
- * - Run `npm run deploy` to publish your worker
- *
- * Bind resources to your worker in `wrangler.jsonc`. After adding bindings, a type definition for the
- * `Env` object can be regenerated with `npm run cf-typegen`.
- *
- * Learn more at https://developers.cloudflare.com/workers/
- */
-
 import { create_valid_request_type } from './types';
 import { RateLimiter } from './rate-limiter';
 import { cache_lookup, cache_write } from './semantic-cache';
@@ -65,8 +52,21 @@ export default {
 		let stub = env.RATE_LIMITER.get(id);
 
 		let allowed_request_object = await stub.reserve(estimated_prompt_tokens);
-		// if not allowed send back response with retry and remaining headers
 		if (!allowed_request_object.allowed) {
+			if (allowed_request_object.reason === 'exceeds_capacity') {
+				return Response.json(
+					{
+						error: 'Estimated token cost exceeds bucket capacity',
+						capacity: allowed_request_object.capacity,
+					},
+					{
+						status: 413,
+						headers: {
+							'X-RateLimit-Remaining': String(Math.floor(allowed_request_object.remaining)),
+						},
+					},
+				);
+			}
 			return Response.json(
 				{ error: 'Too Many Requests' },
 				{

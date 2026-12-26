@@ -65,4 +65,23 @@ describe('Chat Completions API', () => {
 
 		expect(res.status).toBe(400);
 	});
+
+	it('returns 413 when estimated token cost exceeds bucket capacity', async () => {
+		const res = await SELF.fetch(URL, {
+			method: 'POST',
+			headers: {
+				Authorization: 'Bearer tenant-oversized-http',
+				'Content-Type': 'application/json',
+			},
+			body: JSON.stringify({
+				model: '@cf/meta/llama-3.1-8b-instruct',
+				messages: [{ role: 'user', content: 'hello' }],
+				max_tokens: 5000,
+			}),
+		});
+
+		expect(res.status).toBe(413);
+		expect(res.headers.get('Retry-After')).toBeNull();
+		expect(res.headers.get('X-RateLimit-Remaining')).toBe('4000');
+	});
 });
