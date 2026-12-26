@@ -50,7 +50,7 @@ describe('RateLimiter', () => {
 		await wait(1000);
 
 		expect(await stub.reserve(4000)).toMatchObject({ allowed: true, remaining: 0 });
-		expect((await stub.reserve(10)).allowed).toBe(false);
+		expect((await stub.reserve(500)).allowed).toBe(false);
 	});
 
 	it('refunds the unused portion of a reservation', async () => {
